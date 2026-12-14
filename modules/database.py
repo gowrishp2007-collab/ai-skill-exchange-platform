@@ -11,15 +11,32 @@ import os
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 DB_PATH = os.path.join(DATA_DIR, "skill_exchange.db")
+_DATABASE_URL = os.environ.get("DATABASE_URL")
+
+
+def configure_database(database_url=None):
+    global _DATABASE_URL
+    _DATABASE_URL = database_url or None
 
 
 def get_connection():
-    os.makedirs(DATA_DIR, exist_ok=True)
+    if _DATABASE_URL:
+        import psycopg
+        from psycopg.rows import dict_row
 
+        return psycopg.connect(_DATABASE_URL, row_factory=dict_row)
+
+    os.makedirs(DATA_DIR, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
 
     return conn
+
+
+def _execute(cursor, query, parameters=()):
+    if _DATABASE_URL:
+        query = query.replace("?", "%s")
+    cursor.execute(query, parameters)
 
 
 # --------------------------------------------------
@@ -31,9 +48,15 @@ def initialize_db():
     conn = get_connection()
     cursor = conn.cursor()
 
+    id_type = (
+        "BIGSERIAL PRIMARY KEY"
+        if _DATABASE_URL else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    )
+    skill_id_type = "BIGINT" if _DATABASE_URL else "INTEGER"
+
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id {id_type},
             name TEXT NOT NULL,
             email TEXT UNIQUE NOT NULL,
             know TEXT DEFAULT '[]',
@@ -43,37 +66,48 @@ def initialize_db():
             offered_skills TEXT DEFAULT '[]',
             learning_skills TEXT DEFAULT '[]'
         )
-    """)
+    """.format(id_type=id_type))
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS skills (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id {id_type},
             user_email TEXT NOT NULL,
             name TEXT NOT NULL,
             category TEXT DEFAULT 'Other',
             experience TEXT DEFAULT 'Beginner',
             description TEXT DEFAULT ''
         )
-    """)
+    """.format(id_type=id_type))
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS interested_skills (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id {id_type},
             user_email TEXT NOT NULL,
-            skill_id INTEGER NOT NULL,
+            skill_id {skill_id_type} NOT NULL,
             UNIQUE(user_email, skill_id)
         )
-    """)
+    """.format(id_type=id_type, skill_id_type=skill_id_type))
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS roadmap_progress (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id {id_type},
             user_email TEXT NOT NULL,
             skill_name TEXT NOT NULL,
             completed_levels TEXT DEFAULT '[]',
             UNIQUE(user_email, skill_name)
         )
-    """)
+    """.format(id_type=id_type))
+
+    if _DATABASE_URL:
+        for table in (
+            "users",
+            "skills",
+            "interested_skills",
+            "roadmap_progress",
+        ):
+            cursor.execute(
+                f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"
+            )
 
     conn.commit()
     conn.close()
@@ -88,7 +122,7 @@ def save_user(user):
     conn = get_connection()
     cursor = conn.cursor()
 
-    cursor.execute("""
+    _execute(cursor, """
         INSERT INTO users (
             name, email, know, want,
             education, experience,
@@ -125,7 +159,7 @@ def get_users():
     conn = get_connection()
     cursor = conn.cursor()
 
-    cursor.execute("SELECT * FROM users ORDER BY id DESC")
+    _execute(cursor, "SELECT * FROM users ORDER BY id DESC")
 
     rows = cursor.fetchall()
     conn.close()
@@ -160,7 +194,7 @@ def save_skill(skill, user_email):
     conn = get_connection()
     cursor = conn.cursor()
 
-    cursor.execute("""
+    _execute(cursor, """
         INSERT INTO skills (
             user_email,
             name,
@@ -186,7 +220,7 @@ def get_skills():
     conn = get_connection()
     cursor = conn.cursor()
 
-    cursor.execute("SELECT * FROM skills ORDER BY id DESC")
+    _execute(cursor, "SELECT * FROM skills ORDER BY id DESC")
 
     rows = cursor.fetchall()
     conn.close()
@@ -203,12 +237,13 @@ def save_interest(user_email, skill_id):
     conn = get_connection()
     cursor = conn.cursor()
 
-    cursor.execute("""
-        INSERT OR IGNORE INTO interested_skills (
+    _execute(cursor, """
+        INSERT INTO interested_skills (
             user_email,
             skill_id
         )
         VALUES (?, ?)
+        ON CONFLICT(user_email, skill_id) DO NOTHING
     """, (
         user_email.strip().lower(),
         skill_id
@@ -223,7 +258,7 @@ def get_interested_skill_ids(user_email):
     conn = get_connection()
     cursor = conn.cursor()
 
-    cursor.execute("""
+    _execute(cursor, """
         SELECT skill_id
         FROM interested_skills
         WHERE user_email = ?
@@ -244,7 +279,7 @@ def save_roadmap_progress(user_email, skill_name, completed_levels):
     conn = get_connection()
     cursor = conn.cursor()
 
-    cursor.execute("""
+    _execute(cursor, """
         INSERT INTO roadmap_progress (
             user_email,
             skill_name,
@@ -270,7 +305,7 @@ def get_roadmap_progress(user_email):
     conn = get_connection()
     cursor = conn.cursor()
 
-    cursor.execute("""
+    _execute(cursor, """
         SELECT skill_name, completed_levels
         FROM roadmap_progress
         WHERE user_email = ?
@@ -303,7 +338,7 @@ def get_user_analytics(user_email):
     conn = get_connection()
     cursor = conn.cursor()
 
-    cursor.execute("""
+    _execute(cursor, """
         SELECT COUNT(*) AS total
         FROM skills
         WHERE user_email = ?
@@ -311,7 +346,7 @@ def get_user_analytics(user_email):
 
     total_skills = cursor.fetchone()["total"]
 
-    cursor.execute("""
+    _execute(cursor, """
         SELECT COUNT(*) AS total
         FROM interested_skills
         WHERE user_email = ?
@@ -319,7 +354,7 @@ def get_user_analytics(user_email):
 
     total_interests = cursor.fetchone()["total"]
 
-    cursor.execute("""
+    _execute(cursor, """
         SELECT completed_levels
         FROM roadmap_progress
         WHERE user_email = ?
@@ -343,10 +378,3 @@ def get_user_analytics(user_email):
         "total_interests": total_interests,
         "completed_levels": completed_levels
     }
-
-
-# --------------------------------------------------
-# START DATABASE
-# --------------------------------------------------
-
-initialize_db()

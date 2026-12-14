@@ -1,9 +1,21 @@
 
+import os
+
 import streamlit as st
 import pandas as pd
 import altair as alt
+from streamlit.errors import StreamlitSecretNotFoundError
+from supabase_auth.errors import AuthApiError
 
+from modules.auth import (
+    clear_auth_session,
+    get_authenticated_email,
+    get_supabase_auth_client,
+    render_auth_page,
+)
 from modules.database import (
+    configure_database,
+    initialize_db,
     save_user,
     get_users,
     save_skill,
@@ -28,6 +40,44 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded"
 )
+
+
+def _read_secret(name):
+    try:
+        return st.secrets.get(name)
+    except StreamlitSecretNotFoundError:
+        return None
+
+
+@st.cache_resource
+def _initialize_postgres_database(database_url):
+    configure_database(database_url)
+    initialize_db()
+
+
+SUPABASE_URL = _read_secret("SUPABASE_URL")
+SUPABASE_PUBLISHABLE_KEY = _read_secret("SUPABASE_PUBLISHABLE_KEY")
+DATABASE_URL = (
+    _read_secret("DATABASE_URL")
+    or os.environ.get("DATABASE_URL")
+)
+
+AUTH_ENABLED = bool(
+    SUPABASE_URL or SUPABASE_PUBLISHABLE_KEY or DATABASE_URL
+)
+
+if AUTH_ENABLED:
+    if not SUPABASE_URL or not SUPABASE_PUBLISHABLE_KEY or not DATABASE_URL:
+        st.error(
+            "Deployment configuration is incomplete. "
+            "Set SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, and DATABASE_URL."
+        )
+        st.stop()
+
+    _initialize_postgres_database(DATABASE_URL)
+else:
+    configure_database()
+    initialize_db()
 
 
 # ==================================================
@@ -376,34 +426,59 @@ st.sidebar.caption("INTELLIGENT LEARNING ECOSYSTEM")
 
 st.sidebar.divider()
 
-users = get_users()
-
-if users:
-
-    email_options = [
-        str(user["email"]).lower()
-        for user in users
-    ]
-
-    current_email = st.session_state.get("current_email")
-
-    if current_email not in email_options:
-        st.session_state["current_email"] = email_options[0]
-
-    selected_email = st.sidebar.selectbox(
-        "CURRENT USER PROFILE",
-        email_options,
-        index=email_options.index(
-            st.session_state["current_email"]
-        ),
-        key="active_profile_selector"
+if AUTH_ENABLED:
+    auth_client = get_supabase_auth_client(
+        SUPABASE_URL,
+        SUPABASE_PUBLISHABLE_KEY,
     )
+    authenticated_email = get_authenticated_email()
 
-    st.session_state["current_email"] = selected_email
+    if not authenticated_email:
+        st.sidebar.info("Sign in to access your profile.")
+        render_auth_page(auth_client)
+        st.stop()
+
+    st.session_state["current_email"] = authenticated_email
+    st.sidebar.caption(f"SIGNED IN: {authenticated_email}")
+
+    if st.sidebar.button("Sign Out"):
+        try:
+            auth_client.auth.sign_out()
+        except AuthApiError as error:
+            st.sidebar.error(f"Sign out failed: {error.message}")
+        else:
+            clear_auth_session()
+            st.rerun()
+
+    users = get_users()
 
 else:
+    users = get_users()
 
-    st.sidebar.info("No registered profiles yet.")
+    if users:
+        email_options = [
+            str(user["email"]).lower()
+            for user in users
+        ]
+
+        current_email = st.session_state.get("current_email")
+
+        if current_email not in email_options:
+            st.session_state["current_email"] = email_options[0]
+
+        selected_email = st.sidebar.selectbox(
+            "CURRENT USER PROFILE",
+            email_options,
+            index=email_options.index(
+                st.session_state["current_email"]
+            ),
+            key="active_profile_selector"
+        )
+
+        st.session_state["current_email"] = selected_email
+
+    else:
+        st.sidebar.info("No registered profiles yet.")
 
 page = st.sidebar.radio(
     "NAVIGATION",
@@ -634,7 +709,13 @@ elif page == "My Profile":
 
         email = st.text_input(
             "Email Address",
-            value=profile.get("email", "") if profile else ""
+            value=(
+                profile.get("email", "")
+                if profile else (
+                    get_authenticated_email() if AUTH_ENABLED else ""
+                )
+            ),
+            disabled=AUTH_ENABLED,
         )
 
         education_options = [
@@ -700,11 +781,17 @@ elif page == "My Profile":
 
         if submitted:
 
-            if not name.strip() or not email.strip():
+            normalized_email = email.strip().lower()
+
+            if AUTH_ENABLED and normalized_email != get_authenticated_email():
+
+                st.error("The profile email must match your signed-in account.")
+
+            elif not name.strip() or not normalized_email:
 
                 st.warning("Please enter your name and email.")
 
-            elif "@" not in email or "." not in email:
+            elif "@" not in normalized_email or "." not in normalized_email:
 
                 st.warning("Please enter a valid email address.")
 
@@ -712,7 +799,7 @@ elif page == "My Profile":
 
                 user_data = {
                     "name": name.strip(),
-                    "email": email.strip().lower(),
+                    "email": normalized_email,
                     "education": education,
                     "experience": experience,
                     "know": offered_skills,
@@ -725,7 +812,7 @@ elif page == "My Profile":
 
                     save_user(user_data)
 
-                    st.session_state["current_email"] = email.strip().lower()
+                    st.session_state["current_email"] = normalized_email
 
                     profile = user_data
 
@@ -989,7 +1076,15 @@ elif page == "Find a Skill":
 
                     st.write(
                         "**Provider:**",
-                        skill["user_email"]
+                        next(
+                            (
+                                user["name"]
+                                for user in users
+                                if str(user.get("email", "")).lower()
+                                == str(skill["user_email"]).lower()
+                            ),
+                            "Skill provider",
+                        )
                     )
 
                     skill_id = skill["id"]
