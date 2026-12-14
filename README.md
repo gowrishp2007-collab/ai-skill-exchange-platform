@@ -42,4 +42,4 @@ After confirming that the Supabase database is empty, run this locally:
 python migrate_sqlite_to_postgres.py
 ```
 
-The script creates a local backup, opens SQLite read-only, and prompts for the Supabase session-pooler `DATABASE_URL` with hidden input. Paste it only into that local prompt; never put it in chat, source code, or GitHub. It stops if any destination table already contains records.
+The script creates a local backup, opens SQLite read-only, and prompts separately for the Supabase session-pooler connection URI and database password using hidden input. Paste both only into those local prompts; the script URL-encodes the password and filters extra connection options. Never put either value in chat, source code, or GitHub. It stops if any destination table already contains records.

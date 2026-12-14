@@ -1,9 +1,11 @@
 import getpass
 import os
+import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import parse_qs, quote, urlencode, urlunsplit
 
 from modules import database
 
@@ -22,6 +24,41 @@ TABLE_COLUMNS = {
         "id", "user_email", "skill_name", "completed_levels",
     ),
 }
+
+CONNECTION_URI_PATTERN = re.compile(
+    r"^(?P<scheme>postgres|postgresql)://"
+    r"(?P<username>[^:/@]+)(?::[^@]*)?@"
+    r"(?P<host>[^:/?#]+)(?::(?P<port>\d+))?"
+    r"/(?P<database>[^?#]+)(?:\?(?P<query>[^#]*))?$"
+)
+
+
+def build_database_url(connection_template, password):
+    match = CONNECTION_URI_PATTERN.fullmatch(connection_template.strip())
+    if not match:
+        raise ValueError(
+            "Copy the PostgreSQL URI from Supabase Connect > Session pooler."
+        )
+    if not password:
+        raise ValueError("The Supabase database password is required.")
+
+    query_options = parse_qs(match.group("query") or "")
+    sslmode = query_options.get("sslmode", ["require"])[0]
+    username = match.group("username")
+    host = match.group("host")
+    port = match.group("port") or "5432"
+    database_name = match.group("database")
+    if not database_name:
+        raise ValueError("The Supabase connection URI has no database name.")
+
+    netloc = f"{username}:{quote(password, safe='')}@{host}:{port}"
+    return urlunsplit((
+        match.group("scheme"),
+        netloc,
+        f"/{database_name}",
+        urlencode({"sslmode": sslmode}),
+        "",
+    ))
 
 
 def create_local_backup():
@@ -94,14 +131,19 @@ def migrate_records(source_connection, target_connection):
 
 
 def main():
-    database_url = getpass.getpass(
-        "Supabase session-pooler DATABASE_URL (input hidden): "
+    connection_template = getpass.getpass(
+        "Supabase Session pooler connection URI (input hidden): "
     ).strip()
-    if not database_url:
-        raise ValueError("A Supabase DATABASE_URL is required.")
+    password = getpass.getpass(
+        "Supabase database password (input hidden): "
+    )
+    database_url = build_database_url(connection_template, password)
+
+    database.configure_database(database_url)
+    with database.get_connection():
+        pass
 
     backup_path = create_local_backup()
-    database.configure_database(database_url)
     database.initialize_db()
 
     source_uri = Path(database.DB_PATH).as_uri() + "?mode=ro"

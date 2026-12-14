@@ -4,7 +4,11 @@ from contextlib import closing, nullcontext
 from unittest.mock import patch
 
 from modules import database
-from migrate_sqlite_to_postgres import create_local_backup, migrate_records
+from migrate_sqlite_to_postgres import (
+    build_database_url,
+    create_local_backup,
+    migrate_records,
+)
 
 
 class RecordingCursor:
@@ -39,6 +43,25 @@ class RecordingConnection:
 
 
 class SqliteMigrationTests(unittest.TestCase):
+    def test_connection_builder_encodes_password_and_drops_extra_options(self):
+        connection_template = (
+            "postgresql://postgres.project:[YOUR-PASSWORD]@"
+            "aws-1-ap-southeast-1.pooler.supabase.com:5432/postgres"
+            "?sslmode=require&options=oversized"
+        )
+
+        database_url = build_database_url(
+            connection_template,
+            "p@ss:/[]",
+        )
+
+        self.assertEqual(
+            database_url,
+            "postgresql://postgres.project:p%40ss%3A%2F%5B%5D@"
+            "aws-1-ap-southeast-1.pooler.supabase.com:5432/postgres"
+            "?sslmode=require",
+        )
+
     def make_source_database(self):
         connection = sqlite3.connect(":memory:")
         connection.row_factory = sqlite3.Row
