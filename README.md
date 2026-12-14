@@ -33,3 +33,13 @@ Without deployment secrets, the app uses the local SQLite database at `data/skil
 5. Test sign-up, email verification, sign-in, profile saving, roadmap persistence, and persistence after an app restart.
 
 The app stops with a configuration error if only some deployment settings are present. In hosted mode, its database tables have Row Level Security enabled. The local SQLite database is not copied to Supabase automatically; back up and migrate existing records only after explicit approval.
+
+## Migrate existing SQLite records
+
+After confirming that the Supabase database is empty, run this locally:
+
+```powershell
+python migrate_sqlite_to_postgres.py
+```
+
+The script creates a local backup, opens SQLite read-only, and prompts for the Supabase session-pooler `DATABASE_URL` with hidden input. Paste it only into that local prompt; never put it in chat, source code, or GitHub. It stops if any destination table already contains records.
