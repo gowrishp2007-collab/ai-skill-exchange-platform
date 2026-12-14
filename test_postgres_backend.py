@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from modules import database
 
@@ -29,7 +29,11 @@ class RecordingConnection:
 class PostgresBackendTests(unittest.TestCase):
     def test_initializer_uses_postgres_identity_columns(self):
         connection = RecordingConnection()
-        with patch.object(database, "_DATABASE_URL", "postgresql://test"), patch(
+        with patch.object(
+            database,
+            "_DATABASE_URL",
+            "postgresql://postgres:secret@localhost:5432/test",
+        ), patch(
             "psycopg.connect",
             return_value=connection,
         ):
@@ -61,6 +65,33 @@ class PostgresBackendTests(unittest.TestCase):
                     ("learner@example.test", 7),
                 )
             ],
+        )
+
+    def test_connection_filters_pooler_options_and_decodes_password(self):
+        database_url = (
+            "postgresql://postgres.project:p%40ss%3Aword@"
+            "aws-1-ap-southeast-1.pooler.supabase.com:5432/postgres"
+            "?sslmode=require&options=oversized&application_name=too-long"
+        )
+        with patch.object(database, "_DATABASE_URL", database_url), patch(
+            "psycopg.connect",
+            return_value=object(),
+        ) as connect:
+            database.get_connection()
+
+        self.assertEqual(
+            connect.call_args.kwargs,
+            {
+                "host": "aws-1-ap-southeast-1.pooler.supabase.com",
+                "port": 5432,
+                "dbname": "postgres",
+                "user": "postgres.project",
+                "password": "p@ss:word",
+                "sslmode": "require",
+                "application_name": "skill_exchange",
+                "options": "",
+                "row_factory": ANY,
+            },
         )
 
 

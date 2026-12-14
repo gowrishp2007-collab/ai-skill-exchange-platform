@@ -2,6 +2,7 @@
 import sqlite3
 import json
 import os
+from urllib.parse import parse_qs, unquote, urlsplit
 
 
 # --------------------------------------------------
@@ -24,7 +25,34 @@ def get_connection():
         import psycopg
         from psycopg.rows import dict_row
 
-        return psycopg.connect(_DATABASE_URL, row_factory=dict_row)
+        parsed_url = urlsplit(_DATABASE_URL)
+        database_name = parsed_url.path.lstrip("/")
+        username = unquote(parsed_url.username or "")
+        password = unquote(parsed_url.password or "")
+
+        if (
+            parsed_url.scheme not in ("postgres", "postgresql")
+            or not parsed_url.hostname
+            or not username
+            or not password
+            or not database_name
+        ):
+            raise ValueError(
+                "DATABASE_URL must be a complete PostgreSQL connection URI."
+            )
+
+        query_options = parse_qs(parsed_url.query)
+        return psycopg.connect(
+            host=parsed_url.hostname,
+            port=parsed_url.port or 5432,
+            dbname=database_name,
+            user=username,
+            password=password,
+            sslmode=query_options.get("sslmode", ["require"])[0],
+            application_name="skill_exchange",
+            options="",
+            row_factory=dict_row,
+        )
 
     os.makedirs(DATA_DIR, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
