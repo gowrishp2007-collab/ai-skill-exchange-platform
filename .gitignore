@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+
+.venv/
+venv/
+
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+data/*.db
+data/*.db-*
+
+# Local Git configuration copy
+/ddgged
